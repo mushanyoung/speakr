@@ -179,7 +179,10 @@ def test_folder_defaults_apply_when_no_tag():
         )
         client = app.test_client()
         login_client(client, user)
-        resp, params = call_reprocess(client, rec.id, {})
+        # Folder defaults apply only while folders are enabled. Other tests
+        # can change the deployment setting, so isolate this test from it.
+        with patch("src.services.folder_assign.folders_enabled", return_value=True):
+            resp, params = call_reprocess(client, rec.id, {})
         assert resp.status_code in (200, 202)
         # Folder wins over user, no tag in play.
         assert params.get("hotwords") == "folder_hot", f"got {params!r}"
