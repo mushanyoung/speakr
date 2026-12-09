@@ -257,8 +257,15 @@ class ConnectorRegistry:
             if base_url:
                 base_url = base_url.split('#')[0].strip()
 
+            api_key = os.environ.get('TRANSCRIPTION_API_KEY', '')
+            key_file = os.environ.get('TRANSCRIPTION_API_KEY_FILE')
+            if not api_key and key_file:
+                with open(key_file, encoding='utf-8') as credential:
+                    api_key = next((line.strip() for line in credential
+                                    if line.strip() and not line.lstrip().startswith('#')), '')
+
             return {
-                'api_key': os.environ.get('TRANSCRIPTION_API_KEY', ''),
+                'api_key': api_key,
                 'base_url': base_url,
                 'model': os.environ.get('TRANSCRIPTION_MODEL', 'gpt-4o-transcribe')
             }

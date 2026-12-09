@@ -174,7 +174,10 @@ def initialize_config(app):
             app.logger.error(f"Failed to initialize transcription connector: {e}")
             app.logger.error("Falling back to legacy transcription configuration validation")
             # Fall through to legacy validation
-            _validate_legacy_transcription_config(app)
+            if os.getenv("TRANSCRIPTION_CONNECTOR") == "openai_transcribe" and not transcription_api_key:
+                app.logger.warning("OpenAI ASR awaits credentials. An administrator can configure an ASR profile.")
+            else:
+                _validate_legacy_transcription_config(app)
     else:
         # Legacy configuration validation
         _validate_legacy_transcription_config(app)

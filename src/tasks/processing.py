@@ -1637,7 +1637,7 @@ def compress_lossless_audio(filepath, codec='mp3', bitrate='128k', codec_info=No
         raise
 
 
-def merge_diarized_chunks(chunk_results):
+def merge_diarized_chunks(chunk_results, voice_centroids=None):
     """
     Merge diarized transcription chunks while remapping speaker labels to be unique.
 
@@ -1708,6 +1708,10 @@ def merge_diarized_chunks(chunk_results):
                     new_speaker = f"SPEAKER_{next_speaker_number:02d}"
                     speaker_remap[original_speaker] = new_speaker
                     next_speaker_number += 1
+
+        if voice_centroids is not None and chunk.get('voice_vectors'):
+            from src.services.voice_embeddings import match_chunk_voices
+            match_chunk_voices(voice_centroids, chunk['voice_vectors'], speaker_remap)
 
         # Update transcription text with remapped speakers
         chunk_text = chunk.get('transcription', '').strip()
@@ -1935,6 +1939,7 @@ def transcribe_chunks_with_connector(connector, filepath, filename, mime_type, l
                             'transcription': response.text,
                             'filename': chunk['filename'],
                             'segments': response.segments if use_diarization else None,
+                            'voice_vectors': response.speaker_embeddings if use_diarization else None,
                             'speakers': response.speakers if use_diarization else None
                         }
                         chunk_results.append(chunk_result)
@@ -1975,7 +1980,8 @@ def transcribe_chunks_with_connector(connector, filepath, filename, mime_type, l
 
             if use_diarization:
                 # For diarized chunks, merge text AND segments with adjusted timestamps
-                merged_text, merged_segments, all_speakers = merge_diarized_chunks(chunk_results)
+                centroids = {} if connector.PROVIDER_NAME == 'openai_transcribe' else None
+                merged_text, merged_segments, all_speakers = merge_diarized_chunks(chunk_results, centroids)
 
                 if not merged_text.strip():
                     raise ChunkProcessingError("Merged transcription is empty")
@@ -1988,6 +1994,7 @@ def transcribe_chunks_with_connector(connector, filepath, filename, mime_type, l
                 # Return a TranscriptionResponse so segments are preserved
                 from src.services.transcription import TranscriptionResponse
                 return TranscriptionResponse(
+                    speaker_embeddings={k: v.tolist() for k, v in (centroids or {}).items()} or None,
                     text=merged_text,
                     segments=merged_segments,
                     speakers=all_speakers,
@@ -2293,6 +2300,9 @@ def transcribe_with_connector(app_context, recording_id, filepath, original_file
             # - AUDIO_UNSUPPORTED_CODECS environment variable (user-specified exclusions)
             # - AUDIO_COMPRESS_UPLOADS setting (lossless compression)
             connector_specs = connector.specifications
+            if diarize is not False and getattr(connector, 'uses_community', lambda _: False)(transcription_model):
+                # The Mac clusters the entire recording; only ASR turns are split.
+                connector_specs = connector.community_specifications()
             converted_filepath = None  # Track converted file for cleanup and retry
             video_passthrough_active = is_video and _self.VIDEO_PASSTHROUGH_ASR
 
@@ -2487,30 +2497,31 @@ def transcribe_with_connector(app_context, recording_id, filepath, original_file
                             recording.transcription = transcription_text
                             current_app.logger.info(f"Transcription completed: {len(transcription_text)} characters")
 
-                        # Replace speaker embeddings on every successful
-                        # transcription. Embeddings are keyed to THIS run's
-                        # speaker labels, so an earlier run's embeddings go stale
-                        # when the transcript is re-derived; clearing them when
-                        # the new response has none prevents a prior connector's
-                        # embeddings from driving voice matches after reprocessing
-                        # with an embedding-less connector.
-                        recording.speaker_embeddings = response.speaker_embeddings or None
-                        if recording.speaker_embeddings:
-                            current_app.logger.info(f"Stored speaker embeddings for speakers: {list(response.speaker_embeddings.keys())}")
-                        # The new labels are a new diarization: voice samples and
-                        # the label -> name map of the previous run no longer
-                        # apply, and the embeddings carry the backend's space.
-                        # A recording deleted during the ASR call cannot be
-                        # updated, and an id a new upload received belongs to
-                        # that upload (#597); stop here and leave the job to
-                        # the runner.
-                        _stop_if_recording_replaced(recording_id, loaded_created_at)
-                        try:
-                            from src.services.voice_profiles import current_space_id, forget_recording_samples
-                            forget_recording_samples(recording)
-                            recording.speaker_embeddings_space_id = current_space_id() if recording.speaker_embeddings else None
-                        except Exception as vp_err:
-                            current_app.logger.warning(f"Could not reset voice samples for recording {recording_id}: {vp_err}")
+                    result = chunk_result if should_chunk else response
+                    # Replace speaker embeddings on every successful
+                    # transcription. Embeddings are keyed to THIS run's
+                    # speaker labels, so an earlier run's embeddings go stale
+                    # when the transcript is re-derived; clearing them when
+                    # the new response has none prevents a prior connector's
+                    # embeddings from driving voice matches after reprocessing
+                    # with an embedding-less connector.
+                    recording.speaker_embeddings = getattr(result, 'speaker_embeddings', None) or None
+                    if recording.speaker_embeddings:
+                        current_app.logger.info(f"Stored speaker embeddings for speakers: {list(recording.speaker_embeddings.keys())}")
+                    # The new labels are a new diarization: voice samples and
+                    # the label -> name map of the previous run no longer
+                    # apply, and the embeddings carry the backend's space.
+                    # A recording deleted during the ASR call cannot be
+                    # updated, and an id a new upload received belongs to
+                    # that upload (#597); stop here and leave the job to
+                    # the runner.
+                    _stop_if_recording_replaced(recording_id, loaded_created_at)
+                    try:
+                        from src.services.voice_profiles import current_space_id, forget_recording_samples
+                        forget_recording_samples(recording)
+                        recording.speaker_embeddings_space_id = current_space_id() if recording.speaker_embeddings else None
+                    except Exception as vp_err:
+                        current_app.logger.warning(f"Could not reset voice samples for recording {recording_id}: {vp_err}")
 
                     # If we reach here, transcription succeeded
                     break
@@ -3139,6 +3150,9 @@ def transcribe_incognito(filepath, original_filename, language=None, min_speaker
         # become "fr" before the connector receives them (issue #256).
         from src.utils.language import normalize_language_code
         language = normalize_language_code(language)
+
+        if should_diarize and getattr(connector, 'uses_community', lambda _: False)(transcription_model):
+            connector_specs = connector.community_specifications()
 
         # Check if chunking is needed
         if video_passthrough_active:

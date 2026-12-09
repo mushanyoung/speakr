@@ -9,6 +9,7 @@ Supports the newer GPT-4o based transcription models:
 """
 
 import logging
+import os
 import httpx
 from openai import OpenAI
 from typing import Dict, Any, Set, Optional
@@ -163,8 +164,26 @@ class OpenAITranscribeConnector(BaseTranscriptionConnector):
         if self._model_supports_diarization():
             self.CAPABILITIES = self.CAPABILITIES | {
                 TranscriptionCapability.DIARIZATION,
-                TranscriptionCapability.KNOWN_SPEAKERS
+                TranscriptionCapability.KNOWN_SPEAKERS,
+                TranscriptionCapability.SPEAKER_EMBEDDINGS,
             }
+
+        if self.uses_community(self.model):
+            self.CAPABILITIES = self.CAPABILITIES | {
+                TranscriptionCapability.DIARIZATION,
+                TranscriptionCapability.SPEAKER_EMBEDDINGS,
+                TranscriptionCapability.SPEAKER_COUNT_CONTROL,
+            }
+
+    def community_specifications(self):
+        # Cloud upload limits apply to individual ASR turns. Speakr checks
+        # explicit limits before its handles_chunking_internally flag.
+        from dataclasses import replace
+        return replace(self.specifications, handles_chunking_internally=True,
+                       max_duration_seconds=None, max_file_size_bytes=None)
+
+    def uses_community(self, model):
+        return os.getenv("SPEAKR_COMMUNITY_DIARIZATION") == "true" and (model or self.model) == "gpt-transcribe"
 
     def _validate_config(self) -> None:
         """Validate required configuration."""
@@ -269,14 +288,28 @@ class OpenAITranscribeConnector(BaseTranscriptionConnector):
                 if prompt_parts:
                     params["prompt"] = ". ".join(prompt_parts)
 
+            if request.diarize and self.uses_community(effective_model):
+                from src.services.community_transcribe import transcribe
+                return transcribe(self, request, params)
+            if self.uses_community(effective_model):
+                params.setdefault("languages", ["zh", "en"])
+
             logger.info(f"Sending request to OpenAI Transcribe API with model: {effective_model}")
             response = self.client.audio.transcriptions.create(**params)
 
             # Parse response based on format
             if effective_model == 'gpt-4o-transcribe-diarize' and request.diarize:
-                return self._parse_diarized_response(response, effective_model)
+                result = self._parse_diarized_response(response, effective_model)
+                if result.segments:
+                    from src.services.voice_embeddings import extract_embeddings
+                    result.speaker_embeddings = extract_embeddings(request.audio_file.name, result.segments)
+                return result
             else:
-                return self._parse_text_response(response, effective_model)
+                result = self._parse_text_response(response, effective_model)
+                if self.uses_community(effective_model):
+                    from src.services.pinyin_names import normalize_names
+                    result.text, = normalize_names(self.client, [result.text], keywords=params.get("keywords", ()))
+                return result
 
         except Exception as e:
             error_msg = str(e)
