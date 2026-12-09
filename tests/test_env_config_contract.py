@@ -115,8 +115,8 @@ def test_every_name_the_code_reads_is_documented():
 
 def test_every_secret_file_variable_is_documented_and_nothing_else_has_the_file_form():
     documented = {name for name in _names(_read("config/env.example")) if name.endswith("_FILE")}
-    # SECRET_KEY_FILE is the path of the generated session key, not a secret file.
-    assert documented - {"SECRET_KEY_FILE"} == SECRET_FILE_NAMES
+    # These two paths point to the generated session key and the community name roster.
+    assert documented == SECRET_FILE_NAMES | {"SECRET_KEY_FILE", "SPEAKR_NAME_ROSTER_FILE"}
 
 
 def test_the_starting_configuration_is_that_of_the_unified_template():
