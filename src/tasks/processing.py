@@ -2310,6 +2310,9 @@ def transcribe_with_connector(app_context, recording_id, filepath, original_file
             # - AUDIO_UNSUPPORTED_CODECS environment variable (user-specified exclusions)
             # - AUDIO_COMPRESS_UPLOADS setting (lossless compression)
             connector_specs = connector.specifications
+            if diarize is not False and getattr(connector, 'uses_community', lambda _: False)(transcription_model) is True:
+                # The Mac clusters the entire recording. Only ASR turns are split.
+                connector_specs = connector.community_specifications()
             converted_filepath = None  # Track converted file for cleanup and retry
             video_passthrough_active = is_video and _self.VIDEO_PASSTHROUGH_ASR
 
@@ -3072,6 +3075,9 @@ def transcribe_incognito(filepath, original_filename, language=None, min_speaker
             connector = get_connector()
 
         connector_specs = connector.specifications
+        should_diarize = getattr(connector, 'default_diarize', connector.supports_diarization)
+        if should_diarize and getattr(connector, 'uses_community', lambda _: False)(transcription_model) is True:
+            connector_specs = connector.community_specifications()
         connector_name = type(connector).__name__
         incognito_log.info(f"[Incognito] Using transcription connector: {connector_name}")
 
@@ -3175,9 +3181,6 @@ def transcribe_incognito(filepath, original_filename, language=None, min_speaker
                 result['audio_duration_seconds'] = int(chunking_service.get_audio_duration(actual_filepath))
             except Exception as e:
                 incognito_log.warning(f"[Incognito] Could not get audio duration: {describe_error(e)}")
-
-        # Determine diarization settings (respects ASR_DIARIZE env var)
-        should_diarize = getattr(connector, 'default_diarize', connector.supports_diarization)
 
         # Normalize at the boundary — legacy values like "français" must
         # become "fr" before the connector receives them (issue #256).
