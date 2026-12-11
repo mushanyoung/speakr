@@ -139,7 +139,7 @@ RUN ESBUILD_BIN=/usr/local/bin/esbuild scripts/build_js.sh
 ###############################################################################
 # Stage 5: Runtime — lean final image with only what's needed
 ###############################################################################
-FROM python:3.11-slim@sha256:e88e9763f943ec1834f992a4b51e0f24500486803e8bc534e5767af9ea65f6ce
+FROM python:3.11-slim@sha256:e88e9763f943ec1834f992a4b51e0f24500486803e8bc534e5767af9ea65f6ce AS runtime
 
 WORKDIR /app
 
@@ -193,3 +193,10 @@ ENTRYPOINT ["docker-entrypoint.sh"]
 # SQLite WAL) and streams are I/O-bound. The control socket of gunicorn 25.1+
 # (runtime worker management through gunicornc) is not used, so it is off.
 CMD ["gunicorn", "--workers", "3", "--worker-class", "gthread", "--threads", "8", "--bind", "0.0.0.0:8899", "--timeout", "600", "--no-control-socket", "src.app:app"]
+
+FROM runtime AS community
+RUN pip install --no-cache-dir sherpa-onnx==2.0.3 pypinyin==0.55.0
+ADD --checksum=sha256:53cab20ba8f2eb2f6e2d89ecc18e88ef3222169b61b4419cbc13666744a4574b https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx /opt/speakr/campplus.onnx
+
+# Keep builds without an explicit target on the standard runtime.
+FROM runtime AS speakr
