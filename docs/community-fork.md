@@ -8,7 +8,18 @@ through the OpenAI connector. The service listens on
 `host.docker.internal:18991` and authenticates with the read-only file
 `/run/secrets/speakr-community-token`.
 
-`SPEAKR_PINYIN_MODEL` enables Chinese personal-name normalization.
+For both plain and diarized transcripts, Chinese personal-name recognition
+uses Speakr's **Text** model, including its endpoint, credentials and request
+settings. Changing the Text assignment also changes the model for the next
+recording. The model receives batches of Chinese transcript text and matching
+roster candidates. Speakr verifies the spelling and occurrence locally before
+applying each pinyin edit. English-only batches skip the model.
+
+Usage counts toward the recording owner's text budget as
+`pinyin_normalization`. If the model is unset, unavailable, over budget or
+returns unusable output, Speakr keeps the affected text with explicit
+aliases applied.
+
 An optional UTF-8 roster can be mounted read-only at
 `/data/instance/name_roster.txt`. Each line contains a preferred name
 followed by aliases, with spaces in a name enclosed in double quotes.

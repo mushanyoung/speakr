@@ -27,6 +27,7 @@ class TokenTracker:
         'query_enrichment',
         'embedding',
         'translation',
+        'pinyin_normalization',
     ]
 
     # Token magnitudes and per-token costs differ by orders of magnitude

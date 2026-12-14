@@ -231,6 +231,8 @@ class TranscriptionRequest:
     # asks at each poll and raises JobCanceled (src/services/job_control.py)
     # after removing its remote job. None outside a processing job.
     should_cancel: Optional[Callable[[], bool]] = None
+    # Local text-model budget and usage attribution. Never sent to the ASR provider.
+    user_id: Optional[int] = None
 
 
 def provider_speaker_name(name):

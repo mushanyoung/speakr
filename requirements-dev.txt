@@ -6,3 +6,5 @@ pytest-cov==7.1.0
 pytest-xdist==3.8.0
 pytest-timeout==2.4.0
 playwright==1.65.3
+# Run the community image's name normalization tests in CI.
+pypinyin==0.55.0

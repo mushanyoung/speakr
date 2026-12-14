@@ -6,12 +6,15 @@ change made through the configuration API applies to the next call without a
 restart, and token tracking records the model that was actually used.
 """
 
+import io
+import json
 import logging
 import os
 import sys
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
+import httpx
 import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -20,7 +23,11 @@ from src.app import app, db
 from src.config.app_config import initialize_config
 from src.models import SystemSetting
 from src.services import llm, llm_config
+from src.services.job_control import JobCanceled
+from src.services.pinyin_names import normalize_names
 from src.services.token_tracking import token_tracker
+from src.services.transcription.base import TranscriptionRequest
+from src.services.transcription.connectors.openai_transcribe import OpenAITranscribeConnector
 
 app.config["WTF_CSRF_ENABLED"] = False
 
@@ -154,6 +161,81 @@ def test_reverting_the_assignment_returns_to_the_environment(ctx):
     llm_config.clear_assignment('text')
     llm.call_llm_completion(_messages())
     assert client.create.call_args.kwargs['model'] == 'env-text'
+
+
+# ---------------------------------------------------------------- community name normalization
+
+
+def test_pinyin_follows_the_text_profile_and_charges_the_owner(ctx):
+    model = _profile('text', model_name='first-text', extra_body={'reasoning_effort': 'medium'})
+    ctx.setenv('SPEAKR_COMMUNITY_DIARIZATION', 'true')
+    connector = OpenAITranscribeConnector({'model': 'gpt-transcribe', 'api_key': 'speech-only'})
+    connector.client = MagicMock()
+    audio = connector.client.audio.transcriptions.create
+    audio.return_value = SimpleNamespace(text='高峰过后，请高峰发言。')
+    request = TranscriptionRequest(audio_file=io.BytesIO(), filename='test.wav', user_id=42)
+    sent = []
+
+    def respond(req):
+        sent.append((req.url.host, req.headers['authorization'], json.loads(req.content)))
+        content = {'mentions': [{'line': 0, 'name': '高峰', 'occurrence': 2, 'romanized': 'Gao Feng'}]}
+        return httpx.Response(200, json={
+            'choices': [{'index': 0, 'finish_reason': 'stop',
+                         'message': {'role': 'assistant', 'content': json.dumps(content)}}],
+            'usage': {'prompt_tokens': 12, 'completion_tokens': 3, 'total_tokens': 15},
+        })
+
+    with httpx.Client(transport=httpx.MockTransport(respond)) as client, \
+         patch.object(llm_config, 'HTTP_CLIENT', client), \
+         patch.object(llm.budget, 'enforce_budget') as enforce, \
+         patch.object(token_tracker, 'record_usage') as record:
+        assert connector.transcribe(request).text == '高峰过后，请Gaofeng发言。'
+        llm_config.update_model(model['id'], {'model_name': 'second-text', 'api_key': 'second-key'})
+        assert connector.transcribe(request).text == '高峰过后，请Gaofeng发言。'
+
+    assert [(host, auth, body['model']) for host, auth, body in sent] == [
+        ('text.lan', 'Bearer text-key', 'first-text'), ('text.lan', 'Bearer second-key', 'second-text')]
+    for _, _, body in sent:
+        assert body['reasoning_effort'] == 'medium'
+        assert 'user_id' not in body
+        schema = body['response_format']['json_schema']
+        assert schema['strict'] and schema['name'] == 'Mentions'
+        assert schema['schema']['$defs']['Mention']['additionalProperties'] is False
+    assert 'user_id' not in audio.call_args.kwargs and audio.call_args.kwargs['model'] == 'gpt-transcribe'
+    connector.client.chat.completions.create.assert_not_called()
+    enforce.assert_called_with(42, llm.budget.TOKENS)
+    assert [call.kwargs['model_name'] for call in record.call_args_list] == ['first-text', 'second-text']
+    assert record.call_args.kwargs['user_id'] == 42
+    assert record.call_args.kwargs['operation_type'] == 'pinyin_normalization'
+
+
+def test_pinyin_keeps_aliases_without_a_text_model_or_budget(ctx):
+    ctx.setattr('src.services.pinyin_names.NAME_ROWS', [['Ali', '阿力']])
+    ctx.delenv('TEXT_MODEL_BASE_URL')
+    ctx.delenv('TEXT_MODEL_API_KEY')
+    with patch.object(llm, 'call_llm_completion') as complete:
+        assert normalize_names(['阿力和小明'], keywords=['Ali', '阿力']) == ['Ali和小明']
+        complete.assert_not_called()
+        _profile('text')
+        assert normalize_names(['English only']) == ['English only']
+        complete.assert_not_called()
+        complete.side_effect = llm.TokenBudgetExceeded('over budget')
+        lines = ['阿力和小明', '长' * 4800]
+        assert normalize_names(lines, keywords=['Ali', '阿力'], user_id=42) == ['Ali和小明', lines[1]]
+        complete.assert_called_once()
+        with pytest.raises(JobCanceled):
+            normalize_names(lines, check_cancel=MagicMock(side_effect=JobCanceled))
+
+
+@pytest.mark.parametrize('reply', [
+    _completion('not JSON'), _completion('{"mentions": [], "roster": [{"index": 0, "person": "false"}]}'),
+    _completion(None), SimpleNamespace(choices=[]),
+])
+def test_pinyin_rejects_malformed_roster_reviews(ctx, reply):
+    ctx.setattr('src.services.pinyin_names.NAME_ROWS', [['易立']])
+    with patch.object(llm, 'call_llm_completion', return_value=reply) as complete:
+        assert normalize_names(['容易立刻改好'], keywords=['易立']) == ['容易立刻改好']
+    assert complete.call_args.kwargs['response_format']['json_schema']['name'] == 'RosterReview'
 
 
 # ---------------------------------------------------------------- chat and translation

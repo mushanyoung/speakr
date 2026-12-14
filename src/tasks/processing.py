@@ -1725,7 +1725,7 @@ def merge_diarized_chunks(chunk_results, *, embeddings_out=None, space_id=None):
     return merged_text, merged_segments, sorted(list(all_speakers))
 
 
-def transcribe_chunks_with_connector(connector, filepath, filename, mime_type, language, diarize=False, hotwords=None, initial_prompt=None, transcription_model=None, task_scope=None, *, allow_local_embeddings=False):
+def transcribe_chunks_with_connector(connector, filepath, filename, mime_type, language, diarize=False, hotwords=None, initial_prompt=None, transcription_model=None, task_scope=None, *, user_id=None, allow_local_embeddings=False):
     """
     Transcribe a large audio file using chunking with the connector architecture.
 
@@ -1750,6 +1750,7 @@ def transcribe_chunks_with_connector(connector, filepath, filename, mime_type, l
         task_scope: Names the caller (a recording, an incognito user) in each
             chunk's TranscriptionRequest.task_key. A scope for this call
             alone is used when it is empty.
+        user_id: Account whose text-model budget applies to name normalization.
 
     Returns:
         Merged transcription text (with speaker labels if diarization enabled)
@@ -1826,6 +1827,7 @@ def transcribe_chunks_with_connector(connector, filepath, filename, mime_type, l
                                     diarize=True,
                                     known_speaker_names=known_speaker_names,
                                     known_speaker_references=known_speaker_refs,
+                                    user_id=user_id,
                                     prompt=initial_prompt,
                                     hotwords=hotwords,
                                     model=transcription_model,
@@ -1839,6 +1841,7 @@ def transcribe_chunks_with_connector(connector, filepath, filename, mime_type, l
                                     mime_type='audio/mpeg',
                                     language=language,
                                     diarize=False,
+                                    user_id=user_id,
                                     prompt=initial_prompt,
                                     hotwords=hotwords,
                                     model=transcription_model,
@@ -2415,6 +2418,7 @@ def transcribe_with_connector(app_context, recording_id, filepath, original_file
                             initial_prompt=initial_prompt,
                             transcription_model=transcription_model,
                             task_scope=f"speakr-{recording.id}" if recording else None,
+                            user_id=recording.user_id,
                             allow_local_embeddings=True,
                         )
                         # A safe point: the result is dropped, nothing of it is stored.
@@ -2475,6 +2479,7 @@ def transcribe_with_connector(app_context, recording_id, filepath, original_file
                                 report_progress=report_progress,
                                 report_stage=job.detail if job.job_id else None,
                                 should_cancel=job.cancel_requested if job.job_id else None,
+                                user_id=recording.user_id,
                             )
 
                             current_app.logger.info(
@@ -3202,7 +3207,8 @@ def transcribe_incognito(filepath, original_filename, language=None, min_speaker
         # Names the user in the task key, so the same audio sent again by the
         # same user attaches to a job the service still holds.
         from src.services.transcription.provider_tasks import audio_task_key
-        incognito_scope = f"speakr-incognito-{getattr(user, 'id', None) or 'anon'}"
+        user_id = getattr(user, 'id', None)
+        incognito_scope = f"speakr-incognito-{user_id or 'anon'}"
 
         if should_chunk:
             # Use chunking for large files
@@ -3211,6 +3217,7 @@ def transcribe_incognito(filepath, original_filename, language=None, min_speaker
                 diarize=should_diarize, hotwords=hotwords, initial_prompt=initial_prompt,
                 transcription_model=transcription_model,
                 task_scope=incognito_scope,
+                user_id=user_id,
             )
 
             if hasattr(chunk_result, 'segments') and chunk_result.segments and chunk_result.has_diarization():
@@ -3232,6 +3239,7 @@ def transcribe_incognito(filepath, original_filename, language=None, min_speaker
                     hotwords=hotwords,
                     model=transcription_model,
                     task_key=audio_task_key(incognito_scope, actual_filepath),
+                    user_id=user_id,
                 )
 
                 response = connector.transcribe(request)

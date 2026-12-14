@@ -326,7 +326,9 @@ class OpenAITranscribeConnector(BaseTranscriptionConnector):
                 result = self._parse_text_response(response, effective_model)
                 if self.uses_community(effective_model):
                     from src.services.pinyin_names import normalize_names
-                    result.text, = normalize_names(self.client, [result.text], keywords=params.get("keywords", ()))
+                    result.text, = normalize_names(
+                        [result.text], keywords=params.get("keywords", ()), user_id=request.user_id,
+                    )
                 return result
 
         except Exception as e:

@@ -125,8 +125,8 @@ def transcribe(connector, request, params):
         segments = [s for s in turns if s.text]
         if not segments:
             raise ValueError("OpenAI returned no text for the detected speech")
-        texts = normalize_names(connector.client, [s.text for s in segments], check_cancel,
-                                keywords=options.get("keywords", ()))
+        texts = normalize_names([s.text for s in segments], check_cancel,
+                                keywords=options.get("keywords", ()), user_id=request.user_id)
         for segment, text in zip(segments, texts):
             segment.text = text
         check_cancel()
