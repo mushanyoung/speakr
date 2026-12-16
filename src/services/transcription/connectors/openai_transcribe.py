@@ -165,18 +165,14 @@ class OpenAITranscribeConnector(BaseTranscriptionConnector):
 
         # Dynamically update capabilities based on model
         if self._model_supports_diarization():
-            from src.services.voice_embeddings import MODEL_PATH
             self.CAPABILITIES = self.CAPABILITIES | {
                 TranscriptionCapability.DIARIZATION,
-                TranscriptionCapability.KNOWN_SPEAKERS,
+                TranscriptionCapability.KNOWN_SPEAKERS
             }
-            if os.path.isfile(MODEL_PATH):
-                self.CAPABILITIES.add(TranscriptionCapability.SPEAKER_EMBEDDINGS)
 
         if self.uses_community(self.model):
             self.CAPABILITIES = self.CAPABILITIES | {
                 TranscriptionCapability.DIARIZATION,
-                TranscriptionCapability.SPEAKER_EMBEDDINGS,
                 TranscriptionCapability.SPEAKER_COUNT_CONTROL,
             }
 
@@ -188,7 +184,7 @@ class OpenAITranscribeConnector(BaseTranscriptionConnector):
                        max_duration_seconds=None, max_file_size_bytes=None)
 
     def uses_community(self, model):
-        return os.getenv("SPEAKR_COMMUNITY_DIARIZATION") == "true" and (model or self.model) == "gpt-transcribe"
+        return os.getenv("SPEAKR_COMMUNITY_DIARIZATION") == "true" and (model or self.model).strip().lower() == "gpt-transcribe"
 
     @staticmethod
     def normalize_language_hints(hints):
@@ -304,27 +300,25 @@ class OpenAITranscribeConnector(BaseTranscriptionConnector):
                 if prompt_parts:
                     params["prompt"] = ". ".join(prompt_parts)
 
-            if request.diarize and self.uses_community(effective_model):
-                from src.services.community_transcribe import transcribe
-                return transcribe(self, request, params)
-            if self.uses_community(effective_model):
-                params.setdefault("languages", ["zh", "en"])
+            community = self.uses_community(effective_model)
+            if community:
+                # Preserve the fork's bilingual default only for an unconfigured
+                # list. An explicit empty list asks the provider to auto-detect.
+                if "language_hints" not in self.config:
+                    params.setdefault("languages", ["zh", "en"])
+                if request.diarize:
+                    from src.services.community_transcribe import transcribe
+                    return transcribe(self, request, params)
 
             logger.info(f"Sending request to OpenAI Transcribe API with model: {effective_model}")
             response = self.client.audio.transcriptions.create(**params)
 
             # Parse response based on format
             if effective_model == 'gpt-4o-transcribe-diarize' and request.diarize:
-                result = self._parse_diarized_response(response, effective_model)
-                if result.segments:
-                    from src.services.voice_embeddings import MODEL_PATH, extract_embeddings, local_audio_path
-                    source = local_audio_path(request.audio_file)
-                    if source is not None and os.path.isfile(MODEL_PATH):
-                        result.speaker_embeddings = extract_embeddings(source, result.segments)
-                return result
+                return self._parse_diarized_response(response, effective_model)
             else:
                 result = self._parse_text_response(response, effective_model)
-                if self.uses_community(effective_model):
+                if community:
                     from src.services.pinyin_names import normalize_names
                     result.text, = normalize_names(
                         [result.text], keywords=params.get("keywords", ()), user_id=request.user_id,

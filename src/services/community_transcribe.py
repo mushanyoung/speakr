@@ -1,4 +1,4 @@
-"""Community-1 timestamps on the Mac, local CAM++ profiles and OpenAI ASR."""
+"""Community-1 timestamps on the Mac and OpenAI ASR for each speaker turn."""
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from http.client import HTTPConnection
@@ -6,6 +6,7 @@ import io
 import json
 import logging
 import math
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -15,12 +16,24 @@ import wave
 from src.services.job_control import JobCanceled
 from src.services.pinyin_names import normalize_names
 from src.services.transcription.base import TranscriptionResponse, TranscriptionSegment
-from src.services.voice_embeddings import extract_embeddings, local_audio_path
 
 logger = logging.getLogger(__name__)
 RATE = 16000
 MAX_TURN = 600  # A mono PCM16 WAV of 600 seconds stays under the API's 25 MB limit.
 PORT = 18991
+
+
+def local_audio_path(audio):
+    """Only trust a name that refers to the open audio file itself."""
+    path = getattr(audio, "name", None)
+    if not isinstance(path, (str, os.PathLike)):
+        return None
+    try:
+        if os.path.isfile(path) and os.path.samefile(path, audio.fileno()):
+            return path
+    except (AttributeError, OSError, TypeError, ValueError):
+        pass
+    return None
 
 
 def diarize(wav, request):
@@ -84,9 +97,7 @@ def transcribe(connector, request, params):
         if not turns:
             raise ValueError("Community-1 detected no speech in this recording")
         check_cancel()
-        vectors = extract_embeddings(str(wav), turns)
         options = {k: v for k, v in params.items() if k != "file"}
-        options.setdefault("languages", ["zh", "en"])
 
         def recognize(turn):
             with wave.open(str(wav)) as src:
@@ -134,6 +145,5 @@ def transcribe(connector, request, params):
         return TranscriptionResponse(
             text="\n".join(f"[{s.speaker}]: {s.text}" for s in segments),
             segments=segments, speakers=speakers, duration=duration,
-            speaker_embeddings={s: vectors[s] for s in speakers if s in vectors},
             provider=connector.PROVIDER_NAME, model=params["model"],
         )

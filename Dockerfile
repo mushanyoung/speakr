@@ -240,8 +240,7 @@ ENTRYPOINT ["docker-entrypoint.sh"]
 CMD ["gunicorn", "--workers", "3", "--worker-class", "gthread", "--threads", "8", "--bind", "0.0.0.0:8899", "--timeout", "600", "--no-control-socket", "src.app:app"]
 
 FROM runtime AS community
-RUN pip install --no-cache-dir sherpa-onnx==2.0.3 pypinyin==0.55.0
-ADD --checksum=sha256:53cab20ba8f2eb2f6e2d89ecc18e88ef3222169b61b4419cbc13666744a4574b https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx /opt/speakr/campplus.onnx
+RUN pip install --no-cache-dir --require-hashes --no-deps -r requirements-community.lock
 
 # Keep builds without an explicit target on the standard runtime.
 FROM runtime AS speakr
